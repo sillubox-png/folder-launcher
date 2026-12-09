@@ -657,8 +657,14 @@ LRESULT CALLBACK Popup::ListProc(HWND window, UINT message, WPARAM wParam, LPARA
         return 0;
     }
     if (message == WM_VSCROLL) {
+        const auto command = LOWORD(wParam);
+        const bool thumb = command == SB_THUMBTRACK || command == SB_THUMBPOSITION;
+        // Keep native thumb tracking, then paint the new rows without the list animation.
+        if (thumb) SendMessageW(window, WM_SETREDRAW, FALSE, 0);
         const LRESULT result = DefSubclassProc(window, message, wParam, lParam);
+        if (thumb) SendMessageW(window, WM_SETREDRAW, TRUE, 0);
         RefreshHoveredRow(level);
+        if (thumb) RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
         return result;
     }
     if (message == WM_PAINT) {
