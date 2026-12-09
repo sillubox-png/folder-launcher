@@ -198,7 +198,7 @@ private:
     bool closed_ = false;
     bool trackActivation_ = false;
     bool outsidePress_ = false;
-    bool explore_ = false;
+    bool openFolder_ = false;
     std::wstring actionPath_;
     RowIcon folderIcon_;
     RowIcon fileIcon_;
@@ -257,11 +257,23 @@ int Popup::Run(const std::wstring& folder)
     if (actionPath_.empty()) return status < 0 ? 1 : 0;
     SHELLEXECUTEINFOW action{sizeof(action)};
     action.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
-    action.lpVerb = explore_ ? L"explore" : nullptr;
-    action.lpFile = actionPath_.c_str();
     action.nShow = SW_SHOWNORMAL;
-    if (!ShellExecuteExW(&action)) {
-        const HRESULT error = HRESULT_FROM_WIN32(GetLastError());
+    PIDLIST_ABSOLUTE folderId = nullptr;
+    HRESULT error = S_OK;
+    if (openFolder_) {
+        // Use the folder's shell ID so a same-named .lnk cannot be chosen during execution.
+        SFGAOF attributes = 0;
+        error = SHParseDisplayName(actionPath_.c_str(), nullptr, &folderId, SFGAO_FOLDER, &attributes);
+        if (SUCCEEDED(error) && !(attributes & SFGAO_FOLDER)) error = HRESULT_FROM_WIN32(ERROR_DIRECTORY);
+        action.fMask |= SEE_MASK_IDLIST;
+        action.lpVerb = L"open";
+        action.lpIDList = folderId;
+    } else {
+        action.lpFile = actionPath_.c_str();
+    }
+    if (SUCCEEDED(error) && !ShellExecuteExW(&action)) error = HRESULT_FROM_WIN32(GetLastError());
+    CoTaskMemFree(folderId);
+    if (FAILED(error)) {
         if (error != HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
             ShowError(nullptr, L"Could not open " + actionPath_, error);
         }
@@ -445,8 +457,8 @@ void Popup::Activate(Level& level, int index, bool directoriesOnly)
         CloseAfter(level);
         AddLevel(WithSeparator(level.path) + row.name, rowBounds);
     } else if (!directoriesOnly && row.kind != Kind::Status) {
-        explore_ = row.kind == Kind::OpenFolder;
-        actionPath_ = explore_ ? level.path : WithSeparator(level.path) + row.name;
+        openFolder_ = row.kind == Kind::OpenFolder;
+        actionPath_ = openFolder_ ? level.path : WithSeparator(level.path) + row.name;
         Close();
     }
 }
