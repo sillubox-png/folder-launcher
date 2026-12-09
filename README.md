@@ -1,8 +1,14 @@
-# Folder Launcher
+# Folder Launcher for Windows 11
 
 ![Green folder icon with Fol and der on two lines](assets/FolderLauncher.png)
 
-Open a folder's contents from its own Windows taskbar button. One click shows a compact menu for opening files and browsing subfolders. Each pin has a folder-shaped icon labeled with the first six characters of the folder name.
+Open a folder's contents from its own Windows 11 taskbar button. One click shows a compact menu for opening files and browsing subfolders, even with File Explorer closed. Each pin has a folder-shaped icon labeled with the first six characters of the folder name.
+
+It brings the Windows 10 taskbar folder toolbar workflow to Windows 11 for people who used that feature or restored it with ExplorerPatcher.
+
+**[Download FolderLauncher.exe (x64)](https://github.com/sillubox-png/folder-launcher/releases/latest/download/FolderLauncher.exe)** · [Windows 10 22H2 test checklist](#windows-10-22h2-test-checklist)
+
+![A folder menu showing a subfolder, a shortcut, and file icons](assets/menu-preview.png)
 
 ## Download and use
 
