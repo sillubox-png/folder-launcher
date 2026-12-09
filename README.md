@@ -6,7 +6,7 @@ Open a folder's contents from its own Windows 11 taskbar button. One click shows
 
 It brings the Windows 10 taskbar folder toolbar workflow to Windows 11 for people who used that feature or restored it with ExplorerPatcher.
 
-**[Download FolderLauncher.exe (x64)](https://github.com/sillubox-png/folder-launcher/releases/latest/download/FolderLauncher.exe)** · [Windows 10 22H2 test checklist](#windows-10-22h2-test-checklist)
+**[Download FolderLauncher.exe (x64)](https://github.com/sillubox-png/folder-launcher/releases/latest/download/FolderLauncher.exe)**
 
 ![A folder menu showing a subfolder, a shortcut, and file icons](assets/menu-preview.png)
 
@@ -24,17 +24,7 @@ To rename a pin, unpin it, rename its original shortcut, and pin it again. If th
 ## Compatibility
 
 - **Windows 11 x64** is the intended platform. Separate pins, repeated launches with File Explorer closed, and work-area placement at 125% and 175% scaling were verified on build 26300.10248.
-- **Windows 10 22H2 x64** and **Windows 11 on Arm via x64 emulation** are unverified. Compatibility reports are welcome.
-
-### Windows 10 22H2 test checklist
-
-1. Run **winver** and note the edition and full build number.
-2. Create two temporary folders, such as **Alpha Test** and **Beta Test**, with a differently named text file in each. Add a nested subfolder to Alpha.
-3. Create and pin a launcher shortcut for each. Check that the taskbar shows two separate buttons with distinguishable icons.
-4. Close your File Explorer windows. Left-click each pin twice, dismissing the menu between clicks. Check that each opens its own folder every time and that no extra taskbar button appears.
-5. Check whether a subfolder opens as a submenu and whether **Esc** and clicking outside dismiss the menus.
-
-Open an issue with your Windows build, whether the two pins stayed separate, and what happened when you clicked them. Screenshots of the test folders are helpful if a step fails.
+- **Windows 11 on Arm via x64 emulation** is unverified.
 
 ## How it works
 
