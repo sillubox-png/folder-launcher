@@ -169,6 +169,11 @@ void Key(HWND list, int index, WPARAM key)
     PostMessageW(list, WM_KEYDOWN, key, 0);
 }
 
+void Type(HWND list, const wchar_t* text)
+{
+    for (const wchar_t* character = text; *character; ++character) ListMessage(list, WM_CHAR, *character);
+}
+
 void Click(HWND list, int index)
 {
     RECT row{};
@@ -261,9 +266,47 @@ void CheckLongMenu(const fs::path& executable, const fs::path& folder)
     ListMessage(list, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA));
     Require(ListMessage(list, LB_GETTOPINDEX) == 0, "Wheel did not return to the start of the list");
 
+    ListMessage(list, LB_SETCURSEL, rows - 1);
+    ListMessage(list, WM_KEYDOWN, VK_DOWN);
+    Require(ListMessage(list, LB_GETCURSEL) == rows && ListMessage(list, LB_GETTOPINDEX) == 1,
+        "Down arrow did not scroll the next row into view");
+    ListMessage(list, LB_SETCURSEL, 1);
+    ListMessage(list, WM_KEYDOWN, VK_UP);
+    Require(ListMessage(list, LB_GETCURSEL) == 0 && ListMessage(list, LB_GETTOPINDEX) == 0,
+        "Up arrow did not scroll back to the first row");
+    ListMessage(list, WM_KEYDOWN, VK_NEXT);
+    Require(ListMessage(list, LB_GETCURSEL) > 0, "Page Down did not advance the selection");
+    ListMessage(list, WM_KEYDOWN, VK_PRIOR);
+    Require(ListMessage(list, LB_GETCURSEL) == 0, "Page Up did not return to the first row");
+    ListMessage(list, WM_KEYDOWN, VK_END);
+    Require(ListMessage(list, LB_GETCURSEL) == static_cast<LRESULT>(expected.size()) - 1,
+        "End did not select the last row");
+    ListMessage(list, WM_KEYDOWN, VK_HOME);
+    Require(ListMessage(list, LB_GETCURSEL) == 0 && ListMessage(list, LB_GETTOPINDEX) == 0,
+        "Home did not scroll to the first row");
+
+    Type(list, L"i");
+    Require(ListMessage(list, LB_GETCURSEL) == 1, "Single-letter search did not select the first match");
+    Type(list, L"i");
+    Require(ListMessage(list, LB_GETCURSEL) == 2, "Repeated letter did not cycle to the next match");
+    Type(list, L"t");
+    Sleep(600);
+    Type(list, L"em 19");
+    Require(ListMessage(list, LB_GETCURSEL) == 91, "Multi-character search did not narrow the selection");
+    Sleep(600);
+    Type(list, L"5");
+    Require(ListMessage(list, LB_GETCURSEL) == 96, "Search reset before one second had elapsed since the last key");
+    Require(ListMessage(list, LB_GETTOPINDEX) > 0, "The match did not scroll into view");
+    Type(list, L"\b4");
+    Require(ListMessage(list, LB_GETCURSEL) == 95, "Backspace did not allow correcting the search");
+    Sleep(1100);
+    Type(list, L"i");
+    Require(ListMessage(list, LB_GETCURSEL) == 96, "The next key did not start a fresh search after one second");
+
     Key(list, 0, VK_ESCAPE);
     process.Wait();
-    std::cout << "Long menu displayed " << rows << " rows within the work area. Fractional wheel checks passed.\n";
+    std::cout << "Long menu displayed " << rows << " rows within the work area. Wheel and keyboard scrolling passed.\n";
+    std::cout << "Multi-character search, cycling, Backspace, scroll into view and the one-second reset passed.\n";
 }
 
 void Test()
@@ -309,6 +352,8 @@ void Test()
         const auto main = FindWindowExW(WaitForPopup(process, L"Alpha Õhtu"), nullptr, L"LISTBOX", nullptr);
         CheckRows(main, alphaRows);
         if (repeat == 0) {
+            Type(main, L"tall");
+            Require(ListMessage(main, LB_GETCURSEL) == 0, "Search looked inside a closed subfolder");
             Key(main, 1, VK_RIGHT);
             const auto emptyWindow = WaitForPopup(process, L"Empty");
             const auto empty = FindWindowExW(emptyWindow, nullptr, L"LISTBOX", nullptr);
@@ -319,10 +364,15 @@ void Test()
             Click(main, 2);
             const auto nested = FindWindowExW(WaitForPopup(process, L"Nested"), nullptr, L"LISTBOX", nullptr);
             CheckRows(nested, {open, L"Deeper"});
-            Key(nested, 1, VK_RETURN);
+            Type(nested, L"dee");
+            Require(ListMessage(nested, LB_GETCURSEL) == 1, "Search did not select a subfolder in the current menu");
+            PostMessageW(nested, WM_KEYDOWN, VK_RETURN, 0);
             const auto deeper = FindWindowExW(WaitForPopup(process, L"Deeper"), nullptr, L"LISTBOX", nullptr);
             CheckRows(deeper, {open, markerFirst ? shortcutName : textName, markerFirst ? textName : shortcutName});
-            Click(deeper, markerFirst ? 1 : 2);
+            Type(deeper, L"õhtu mar");
+            Require(ListMessage(deeper, LB_GETCURSEL) == (markerFirst ? 1 : 2),
+                "The submenu did not start a new case-insensitive Unicode search");
+            PostMessageW(deeper, WM_KEYDOWN, VK_RETURN, 0);
         } else {
             Key(main, 0, VK_ESCAPE);
         }

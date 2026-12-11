@@ -19,11 +19,14 @@ constexpr UINT DirectoryReady = WM_APP + 1;
 constexpr UINT CheckActivation = WM_APP + 2;
 constexpr UINT Dismiss = WM_APP + 3;
 constexpr UINT ActivateRow = WM_APP + 4;
+constexpr UINT CancelContext = WM_APP + 6;
 constexpr int MenuRowHeight = 26;
 constexpr int MaxVisibleRows = 32;
 constexpr int MenuIconSize = 16;
+constexpr ULONGLONG SearchResetMs = 1000;
 
 enum class Kind { OpenFolder, Directory, File, Status };
+enum class Action : UINT { OpenFile, OpenFolder, CopyPath, Reveal, Properties, CopyItem, OpenWith };
 
 struct Row {
     std::wstring name;
@@ -41,6 +44,141 @@ std::wstring WithSeparator(const std::wstring& path)
 {
     if (!path.empty() && (path.back() == L'\\' || path.back() == L'/')) return path;
     return path + L'\\';
+}
+
+HRESULT CopyToClipboard(HWND owner, const std::wstring& path, bool copyItem)
+{
+    const size_t headerSize = copyItem ? sizeof(DROPFILES) : 0;
+    const size_t characters = path.size() + (copyItem ? 2 : 1);
+    std::unique_ptr<void, decltype(&GlobalFree)> data(
+        GlobalAlloc(GHND, headerSize + characters * sizeof(wchar_t)), GlobalFree);
+    if (!data) return E_OUTOFMEMORY;
+    auto* buffer = static_cast<BYTE*>(GlobalLock(data.get()));
+    if (!buffer) return HRESULT_FROM_WIN32(GetLastError());
+    if (copyItem) {
+        auto* drop = reinterpret_cast<DROPFILES*>(buffer);
+        drop->pFiles = sizeof(DROPFILES);
+        drop->fWide = TRUE;
+    }
+    std::copy_n(path.c_str(), path.size() + 1, reinterpret_cast<wchar_t*>(buffer + headerSize));
+    GlobalUnlock(data.get());
+
+    UINT effectFormat = 0;
+    std::unique_ptr<void, decltype(&GlobalFree)> effect(nullptr, GlobalFree);
+    if (copyItem) {
+        // Explorer reads a double-null-terminated file list and pastes it as a copy.
+        effectFormat = RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT);
+        if (!effectFormat) return HRESULT_FROM_WIN32(GetLastError());
+        effect.reset(GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD)));
+        if (!effect) return E_OUTOFMEMORY;
+        auto* value = static_cast<DWORD*>(GlobalLock(effect.get()));
+        if (!value) return HRESULT_FROM_WIN32(GetLastError());
+        *value = DROPEFFECT_COPY;
+        GlobalUnlock(effect.get());
+    }
+
+    if (!OpenClipboard(owner)) return HRESULT_FROM_WIN32(GetLastError());
+    HRESULT error = S_OK;
+    if (!EmptyClipboard() || !SetClipboardData(copyItem ? CF_HDROP : CF_UNICODETEXT, data.get())) {
+        error = HRESULT_FROM_WIN32(GetLastError());
+    } else {
+        data.release(); // Windows owns each block once SetClipboardData succeeds.
+        if (copyItem) {
+            if (SetClipboardData(effectFormat, effect.get())) effect.release();
+            else error = HRESULT_FROM_WIN32(GetLastError());
+        }
+    }
+    CloseClipboard();
+    return error;
+}
+
+class PropertySheetLifetime final : public IUnknown {
+public:
+    explicit PropertySheetLifetime(HANDLE done) : done_(done) {}
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** object) override
+    {
+        if (!object) return E_POINTER;
+        if (id != IID_IUnknown) {
+            *object = nullptr;
+            return E_NOINTERFACE;
+        }
+        *object = static_cast<IUnknown*>(this);
+        AddRef();
+        return S_OK;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&references_); }
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        const ULONG remaining = InterlockedDecrement(&references_);
+        if (!remaining) SetEvent(done_);
+        return remaining;
+    }
+
+private:
+    HANDLE done_;
+    LONG references_ = 1;
+};
+
+HRESULT ExecuteShell(SHELLEXECUTEINFOW& action)
+{
+    return ShellExecuteExW(&action) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+}
+
+HRESULT ShowProperties(SHELLEXECUTEINFOW& action)
+{
+    const HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!done) return HRESULT_FROM_WIN32(GetLastError());
+    // Shell property sheets may outlive ShellExecuteEx. Keep pumping messages until the
+    // Shell releases its process reference so its dialog stays open independently of the popup.
+    PropertySheetLifetime lifetime(done);
+    SHSetInstanceExplorer(&lifetime);
+    const HRESULT error = ExecuteShell(action);
+    SHSetInstanceExplorer(nullptr);
+    lifetime.Release();
+    while (MsgWaitForMultipleObjectsEx(1, &done, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_OBJECT_0 + 1) {
+        MSG message{};
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    CloseHandle(done);
+    return error;
+}
+
+HRESULT RunShellAction(Action command, const std::wstring& path)
+{
+    if (command == Action::OpenWith) return OpenWith(path);
+    SHELLEXECUTEINFOW action{sizeof(action)};
+    action.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+    action.nShow = SW_SHOWNORMAL;
+    if (command == Action::OpenFile) {
+        action.lpFile = path.c_str();
+        return ExecuteShell(action);
+    }
+
+    // Identify the exact item, including a shortcut itself or a folder with a same-named shortcut nearby.
+    PIDLIST_ABSOLUTE item = nullptr;
+    SFGAOF attributes = 0;
+    const bool openingFolder = command == Action::OpenFolder;
+    HRESULT error = SHParseDisplayName(path.c_str(), nullptr, &item, openingFolder ? SFGAO_FOLDER : 0,
+        openingFolder ? &attributes : nullptr);
+    if (SUCCEEDED(error)) {
+        if (command == Action::Reveal) {
+            error = SHOpenFolderAndSelectItems(item, 0, nullptr, 0);
+        } else if (openingFolder && !(attributes & SFGAO_FOLDER)) {
+            error = HRESULT_FROM_WIN32(ERROR_DIRECTORY);
+        } else {
+            action.lpIDList = item;
+            action.lpVerb = openingFolder ? L"open" : L"properties";
+            action.fMask |= openingFolder ? SEE_MASK_IDLIST : SEE_MASK_INVOKEIDLIST;
+            error = openingFolder ? ExecuteShell(action) : ShowProperties(action);
+        }
+    }
+    CoTaskMemFree(item);
+    return error;
 }
 
 const wchar_t* DirectoryError(DWORD error)
@@ -126,6 +264,8 @@ struct Level {
     int wheelRemainder = 0;
     int hoveredRow = LB_ERR;
     bool trackingMouse = false;
+    std::wstring searchPrefix;
+    ULONGLONG lastSearchInput = 0;
     RECT anchor{};
     std::vector<Row> rows{{L"Open this folder in Explorer", Kind::OpenFolder}, {L"Loading…", Kind::Status}};
     int iconTop = 0;
@@ -172,6 +312,50 @@ void SetHoveredRow(Level& level, int row)
     }
 }
 
+int FindSearchMatch(const Level& level, int start)
+{
+    const int count = static_cast<int>(level.rows.size());
+    for (int offset = 0; offset < count; ++offset) {
+        const int index = (start + offset) % count;
+        const Row& row = level.rows[index];
+        if ((row.kind == Kind::Directory || row.kind == Kind::File) &&
+            FindNLSStringEx(LOCALE_NAME_USER_DEFAULT, FIND_STARTSWITH | NORM_IGNORECASE, row.name.c_str(), -1,
+                level.searchPrefix.c_str(), -1, nullptr, nullptr, nullptr, 0) == 0) {
+            return index;
+        }
+    }
+    return LB_ERR;
+}
+
+void TypeToSelect(Level& level, wchar_t character)
+{
+    const ULONGLONG now = GetTickCount64();
+    auto& prefix = level.searchPrefix;
+    if (now - level.lastSearchInput >= SearchResetMs) prefix.clear();
+    level.lastSearchInput = now;
+    const bool starting = prefix.empty();
+    if (character == L'\b') {
+        if (starting) return;
+        if (prefix.size() > 1 && IS_SURROGATE_PAIR(prefix[prefix.size() - 2], prefix.back())) prefix.pop_back();
+        prefix.pop_back();
+        if (prefix.empty()) return;
+    } else {
+        prefix += character;
+        if (IS_HIGH_SURROGATE(character)) return;
+    }
+
+    SetHoveredRow(level, LB_ERR);
+    const int selected = static_cast<int>(SendMessageW(level.list, LB_GETCURSEL, 0, 0));
+    int match = FindSearchMatch(level, starting ? selected + 1 : std::max(selected, 0));
+    // Keep repeated-letter cycling when the two letters do not form a matching prefix.
+    if (match == LB_ERR && prefix.size() == 2 &&
+        CompareStringOrdinal(prefix.data(), 1, prefix.data() + 1, 1, TRUE) == CSTR_EQUAL) {
+        prefix.resize(1);
+        match = FindSearchMatch(level, selected + 1);
+    }
+    if (match != LB_ERR) SendMessageW(level.list, LB_SETCURSEL, match, 0);
+}
+
 void RefreshHoveredRow(Level& level)
 {
     if (!level.trackingMouse) return;
@@ -198,7 +382,12 @@ private:
     bool closed_ = false;
     bool trackActivation_ = false;
     bool outsidePress_ = false;
-    bool openFolder_ = false;
+    bool contextMenuOpen_ = false;
+    bool closeAfterContext_ = false;
+    bool contextCanceledByListClick_ = false;
+    bool consumeLeftRelease_ = false;
+    Action action_ = Action::OpenFile;
+    HRESULT clipboardResult_ = S_OK;
     std::wstring actionPath_;
     RowIcon folderIcon_;
     RowIcon fileIcon_;
@@ -213,6 +402,7 @@ private:
     void RequestVisibleIcons();
     void Scroll(Level& level, int delta);
     void Activate(Level& level, int index, bool directoriesOnly);
+    void ShowContextMenu(Level& level, POINT point);
     void Back(Level& level);
     void CloseAfter(Level& level);
     void Close();
@@ -242,7 +432,7 @@ int Popup::Run(const std::wstring& folder)
     if (!RegisterClassExW(&type)) return 1;
     if (!AddLevel(folder, {point_.x, point_.y, point_.x, point_.y})) return 1;
 
-    // WH_MOUSE_LL runs in this process and passes each event through. It also catches clicks on windows that do not activate.
+    // WH_MOUSE_LL runs in this process and also catches clicks on windows that do not activate.
     trackActivation_ = OwnsWindow(GetForegroundWindow());
     active_ = this;
     mouseHook_ = SetWindowsHookExW(WH_MOUSE_LL, MouseProc, instance_, 0);
@@ -255,27 +445,20 @@ int Popup::Run(const std::wstring& folder)
     Close();
 
     if (actionPath_.empty()) return status < 0 ? 1 : 0;
-    SHELLEXECUTEINFOW action{sizeof(action)};
-    action.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
-    action.nShow = SW_SHOWNORMAL;
-    PIDLIST_ABSOLUTE folderId = nullptr;
-    HRESULT error = S_OK;
-    if (openFolder_) {
-        // Use the folder's shell ID so a same-named .lnk cannot be chosen during execution.
-        SFGAOF attributes = 0;
-        error = SHParseDisplayName(actionPath_.c_str(), nullptr, &folderId, SFGAO_FOLDER, &attributes);
-        if (SUCCEEDED(error) && !(attributes & SFGAO_FOLDER)) error = HRESULT_FROM_WIN32(ERROR_DIRECTORY);
-        action.fMask |= SEE_MASK_IDLIST;
-        action.lpVerb = L"open";
-        action.lpIDList = folderId;
-    } else {
-        action.lpFile = actionPath_.c_str();
-    }
-    if (SUCCEEDED(error) && !ShellExecuteExW(&action)) error = HRESULT_FROM_WIN32(GetLastError());
-    CoTaskMemFree(folderId);
+    const HRESULT error = action_ == Action::CopyPath || action_ == Action::CopyItem
+        ? clipboardResult_ : RunShellAction(action_, actionPath_);
     if (FAILED(error)) {
         if (error != HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
-            ShowError(nullptr, L"Could not open " + actionPath_, error);
+            const wchar_t* description = L"Could not open ";
+            switch (action_) {
+            case Action::CopyPath: description = L"Could not copy the path for "; break;
+            case Action::CopyItem: description = L"Could not copy "; break;
+            case Action::OpenWith: description = L"Could not choose an app to open "; break;
+            case Action::Reveal: description = L"Could not show in File Explorer: "; break;
+            case Action::Properties: description = L"Could not show properties for "; break;
+            default: break;
+            }
+            ShowError(nullptr, description + actionPath_, error);
         }
         return 1;
     }
@@ -457,8 +640,72 @@ void Popup::Activate(Level& level, int index, bool directoriesOnly)
         CloseAfter(level);
         AddLevel(WithSeparator(level.path) + row.name, rowBounds);
     } else if (!directoriesOnly && row.kind != Kind::Status) {
-        openFolder_ = row.kind == Kind::OpenFolder;
-        actionPath_ = openFolder_ ? level.path : WithSeparator(level.path) + row.name;
+        action_ = row.kind == Kind::OpenFolder ? Action::OpenFolder : Action::OpenFile;
+        actionPath_ = row.kind == Kind::OpenFolder ? level.path : WithSeparator(level.path) + row.name;
+        Close();
+    }
+}
+
+void Popup::ShowContextMenu(Level& level, POINT point)
+{
+    if (contextMenuOpen_) return;
+    const bool keyboard = point.x == -1 && point.y == -1;
+    POINT client = point;
+    if (!keyboard && !ScreenToClient(level.list, &client)) return;
+    const int index = keyboard ? static_cast<int>(SendMessageW(level.list, LB_GETCURSEL, 0, 0))
+        : ClickableRowAt(level, client);
+    if (index < 0 || static_cast<size_t>(index) >= level.rows.size()) return;
+    const Row& row = level.rows[index];
+    if (row.kind != Kind::Directory && row.kind != Kind::File) return;
+    auto path = WithSeparator(level.path) + row.name;
+    if (keyboard) {
+        // A wheel scroll can leave the keyboard selection outside the visible rows.
+        SendMessageW(level.list, LB_SETCURSEL, index, 0);
+        RECT rowBounds{};
+        if (SendMessageW(level.list, LB_GETITEMRECT, index, reinterpret_cast<LPARAM>(&rowBounds)) == LB_ERR) return;
+        point = {rowBounds.left + level.Scale(34), rowBounds.bottom};
+        if (!ClientToScreen(level.list, &point)) return;
+    }
+
+    const HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    if ((row.kind == Kind::File && !AppendMenuW(menu, MF_STRING, static_cast<UINT>(Action::OpenWith), L"Open with…")) ||
+        !AppendMenuW(menu, MF_STRING, static_cast<UINT>(Action::CopyItem), L"Copy") ||
+        !AppendMenuW(menu, MF_STRING, static_cast<UINT>(Action::CopyPath), L"Copy full path") ||
+        !AppendMenuW(menu, MF_STRING, static_cast<UINT>(Action::Reveal), L"Show in File Explorer") ||
+        !AppendMenuW(menu, MF_STRING, static_cast<UINT>(Action::Properties), L"Properties")) {
+        DestroyMenu(menu);
+        return;
+    }
+
+    CloseAfter(level);
+    SetForegroundWindow(level.window);
+    SetFocus(level.list);
+    level.searchPrefix.clear();
+    SetHoveredRow(level, LB_ERR);
+    SendMessageW(level.list, LB_SETCURSEL, index, 0);
+    contextCanceledByListClick_ = false;
+    contextMenuOpen_ = true;
+    const UINT command = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_NOANIMATION,
+        point.x, point.y, level.window, nullptr);
+    contextMenuOpen_ = false;
+    DestroyMenu(menu);
+
+    const HWND foreground = GetForegroundWindow();
+    if (!closeAfterContext_ && contextCanceledByListClick_) {
+        SetForegroundWindow(level.window);
+        SetActiveWindow(level.window);
+        SetFocus(level.list);
+        return;
+    }
+    if (closeAfterContext_ || (!command && trackActivation_ && !outsidePress_ && foreground && !OwnsWindow(foreground))) {
+        Close();
+    } else if (command) {
+        action_ = static_cast<Action>(command);
+        actionPath_ = std::move(path);
+        if (action_ == Action::CopyPath || action_ == Action::CopyItem) {
+            clipboardResult_ = CopyToClipboard(level.window, actionPath_, action_ == Action::CopyItem);
+        }
         Close();
     }
 }
@@ -488,6 +735,12 @@ void Popup::CloseAfter(Level& level)
 void Popup::Close()
 {
     if (closed_) return;
+    if (contextMenuOpen_) {
+        // TrackPopupMenuEx dispatches messages. Keep its owner alive until the call unwinds.
+        closeAfterContext_ = true;
+        EndMenu();
+        return;
+    }
     closed_ = true;
     if (mouseHook_) UnhookWindowsHookEx(mouseHook_);
     active_ = nullptr;
@@ -569,18 +822,24 @@ LRESULT CALLBACK Popup::WindowProc(HWND window, UINT message, WPARAM wParam, LPA
     case WM_ACTIVATE:
         if (active_ == &popup && !popup.closed_) {
             if (LOWORD(wParam) != WA_INACTIVE) popup.trackActivation_ = true;
-            else if (popup.trackActivation_ && !popup.outsidePress_) {
+            else if (popup.trackActivation_ && !popup.outsidePress_ && !popup.contextMenuOpen_) {
                 PostMessageW(popup.levels_.front()->window, CheckActivation, 0, 0);
             }
         }
         break;
     case CheckActivation: {
         const HWND foreground = GetForegroundWindow();
-        if (!popup.outsidePress_ && foreground && !popup.OwnsWindow(foreground)) popup.Close();
+        if (!popup.contextMenuOpen_ && !popup.outsidePress_ && foreground && !popup.OwnsWindow(foreground)) popup.Close();
         return 0;
     }
     case ActivateRow:
-        popup.Activate(*level, static_cast<int>(wParam), lParam != 0);
+        if (!popup.contextMenuOpen_) popup.Activate(*level, static_cast<int>(wParam), lParam != 0);
+        return 0;
+    case WM_CONTEXTMENU:
+        popup.ShowContextMenu(*level, {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
+        return 0;
+    case CancelContext:
+        if (popup.contextMenuOpen_) EndMenu();
         return 0;
     case DirectoryReady: {
         const std::unique_ptr<DirectoryResult> result(reinterpret_cast<DirectoryResult*>(lParam));
@@ -643,7 +902,20 @@ LRESULT CALLBACK Popup::ListProc(HWND window, UINT message, WPARAM wParam, LPARA
         level.trackingMouse = false;
         SetHoveredRow(level, LB_ERR);
     }
+    if (message == WM_KILLFOCUS) level.searchPrefix.clear();
+    if (message == WM_CONTEXTMENU) {
+        level.popup.ShowContextMenu(level, {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
+        return 0;
+    }
+    if (message == WM_CHAR) {
+        const auto character = static_cast<wchar_t>(wParam);
+        if (character == L'\b' || (character >= L' ' && character != 0x7f)) {
+            TypeToSelect(level, character);
+            return 0;
+        }
+    }
     if (message == WM_KEYDOWN) {
+        if (level.popup.contextMenuOpen_) return 0;
         SetHoveredRow(level, LB_ERR);
         switch (wParam) {
         case VK_ESCAPE:
@@ -656,16 +928,29 @@ LRESULT CALLBACK Popup::ListProc(HWND window, UINT message, WPARAM wParam, LPARA
         case VK_RETURN:
             PostMessageW(level.window, ActivateRow, SendMessageW(window, LB_GETCURSEL, 0, 0), wParam == VK_RIGHT);
             return 0;
+        case VK_UP:
+        case VK_DOWN:
+        case VK_PRIOR:
+        case VK_NEXT:
+        case VK_HOME:
+        case VK_END: {
+            // Let the list handle navigation without animating a change in its scroll position.
+            SendMessageW(window, WM_SETREDRAW, FALSE, 0);
+            const LRESULT result = DefSubclassProc(window, message, wParam, lParam);
+            SendMessageW(window, WM_SETREDRAW, TRUE, 0);
+            RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME);
+            return result;
+        }
         }
     }
-    if (message == WM_LBUTTONUP) {
+    if (message == WM_LBUTTONUP && !level.popup.contextMenuOpen_) {
         const int index = ClickableRowAt(level, {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
         if (index != LB_ERR) {
             PostMessageW(level.window, ActivateRow, index, 0);
         }
     }
     if (message == WM_MOUSEWHEEL) {
-        level.popup.Scroll(level, GET_WHEEL_DELTA_WPARAM(wParam));
+        if (!level.popup.contextMenuOpen_) level.popup.Scroll(level, GET_WHEEL_DELTA_WPARAM(wParam));
         return 0;
     }
     if (message == WM_VSCROLL) {
@@ -693,13 +978,29 @@ LRESULT CALLBACK Popup::MouseProc(int code, WPARAM wParam, LPARAM lParam)
         return CallNextHookEx(nullptr, code, wParam, lParam);
     }
     const auto& levels = active_->levels_;
+    if (wParam == WM_LBUTTONUP && active_->consumeLeftRelease_) {
+        active_->consumeLeftRelease_ = false;
+        return 1;
+    }
     switch (wParam) {
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN:
     case WM_MBUTTONDOWN:
     case WM_XBUTTONDOWN: {
         const POINT point = reinterpret_cast<const MSLLHOOKSTRUCT*>(lParam)->pt;
-        active_->outsidePress_ = std::none_of(levels.begin(), levels.end(), [point](const auto& level) {
+        const HWND hit = WindowFromPoint(point);
+        if (wParam == WM_LBUTTONDOWN && active_->contextMenuOpen_ &&
+            active_->OwnsWindow(GetAncestor(hit, GA_ROOT)) &&
+            PostMessageW(levels.front()->window, CancelContext, 0, 0)) {
+            // Consume both halves of this click so the list never activates the underlying row.
+            active_->contextCanceledByListClick_ = true;
+            active_->consumeLeftRelease_ = true;
+            active_->outsidePress_ = false;
+            return 1;
+        }
+        const bool inContextMenu = active_->contextMenuOpen_ &&
+            GetWindowThreadProcessId(hit, nullptr) == GetCurrentThreadId();
+        active_->outsidePress_ = !inContextMenu && std::none_of(levels.begin(), levels.end(), [point](const auto& level) {
             RECT bounds{};
             return GetWindowRect(level->window, &bounds) && PtInRect(&bounds, point);
         });

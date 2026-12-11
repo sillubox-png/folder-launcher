@@ -14,7 +14,7 @@ if not exist build mkdir build
 if not exist release mkdir release
 rc /nologo /fo build\Launcher.res src\Launcher.rc
 if errorlevel 1 exit /b 1
-cl /nologo /std:c++17 /EHsc /W4 /O2 /MT /utf-8 /DUNICODE /D_UNICODE /Fo"build\\" src\Main.cpp src\Shortcut.cpp src\Icon.cpp src\MenuIcons.cpp src\Popup.cpp build\Launcher.res /link /OUT:release\FolderLauncher.exe /SUBSYSTEM:WINDOWS /MANIFEST:EMBED /MANIFESTINPUT:src\Launcher.manifest user32.lib gdi32.lib comctl32.lib ole32.lib shell32.lib shlwapi.lib propsys.lib uuid.lib shcore.lib icu.lib delayimp.lib /DELAYLOAD:icu.dll
+cl /nologo /std:c++17 /EHsc /W4 /O2 /MT /utf-8 /DUNICODE /D_UNICODE /Fo"build\\" src\Main.cpp src\Shortcut.cpp src\Icon.cpp src\MenuIcons.cpp src\OpenWith.cpp src\Popup.cpp build\Launcher.res /link /OUT:release\FolderLauncher.exe /SUBSYSTEM:WINDOWS /MANIFEST:EMBED /MANIFESTINPUT:src\Launcher.manifest user32.lib gdi32.lib comctl32.lib ole32.lib shell32.lib shlwapi.lib propsys.lib uuid.lib shcore.lib icu.lib delayimp.lib /DELAYLOAD:icu.dll
 if errorlevel 1 exit /b 1
 if /i not "%~1"=="test" exit /b 0
 cl /nologo /std:c++17 /EHsc /W4 /O2 /MT /utf-8 /DUNICODE /D_UNICODE /Fo"build\\Smoke.obj" tests\Smoke.cpp /link /OUT:build\Smoke.exe /MANIFEST:EMBED /MANIFESTINPUT:src\Launcher.manifest user32.lib ole32.lib shell32.lib shlwapi.lib uuid.lib

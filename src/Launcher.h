@@ -14,4 +14,5 @@ HRESULT CreateFolderIcon(const std::wstring& folder, const std::wstring& iconId,
 std::wstring FolderName(const std::wstring& path);
 void ShowError(HWND owner, const std::wstring& message, HRESULT error);
 int RunPopup(HINSTANCE instance, const std::wstring& folder, POINT launchPoint);
+HRESULT OpenWith(const std::wstring& path);
 }
