@@ -40,10 +40,21 @@ HRESULT PickShortcutLocation(const std::wstring& folder, std::wstring& shortcut)
     dialog->SetDefaultExtension(L"lnk");
     dialog->SetFileName((FolderName(folder) + L".lnk").c_str());
     dialog->SetTitle(L"Save the launcher shortcut");
-    ComPtr<IShellItem> desktop;
-    if (SUCCEEDED(SHGetKnownFolderItem(FOLDERID_Desktop, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(&desktop)))) {
-        dialog->SetFolder(desktop.Get());
+
+    PWSTR localAppData = nullptr;
+    result = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, nullptr, &localAppData);
+    if (FAILED(result)) return result;
+    const std::wstring shortcutFolder = std::wstring(localAppData) + L"\\FolderLauncher";
+    CoTaskMemFree(localAppData);
+    const int created = SHCreateDirectoryExW(nullptr, shortcutFolder.c_str(), nullptr);
+    if (created != ERROR_SUCCESS && created != ERROR_ALREADY_EXISTS && created != ERROR_FILE_EXISTS) {
+        return HRESULT_FROM_WIN32(created);
     }
+
+    ComPtr<IShellItem> location;
+    result = SHCreateItemFromParsingName(shortcutFolder.c_str(), nullptr, IID_PPV_ARGS(&location));
+    if (FAILED(result)) return result;
+    if (FAILED(result = dialog->SetFolder(location.Get()))) return result;
     if (FAILED(result = dialog->Show(nullptr))) return result;
     ComPtr<IShellItem> item;
     if (FAILED(result = dialog->GetResult(&item))) return result;
@@ -67,9 +78,9 @@ int RunSetup()
         return 1;
     }
     SHChangeNotify(SHCNE_CREATE, SHCNF_PATHW, shortcut.c_str(), nullptr);
-    MessageBoxW(nullptr,
-        L"Right-click the saved shortcut and choose Show more options > Pin to taskbar.",
-        AppName, MB_OK | MB_ICONINFORMATION);
+    const auto message = L"Shortcut saved to\n" + shortcut +
+        L"\n\nIn File Explorer, right-click the shortcut and choose Show more options > Pin to taskbar.";
+    MessageBoxW(nullptr, message.c_str(), AppName, MB_OK | MB_ICONINFORMATION);
     return 0;
 }
 
