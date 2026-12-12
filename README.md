@@ -6,9 +6,11 @@ Pin your most-used folders to the Windows 11 taskbar. One click opens a compact 
 
 **[Download the Windows 11 installer (x64)](https://github.com/sillubox-png/folder-launcher/releases/latest/download/FolderLauncher-Setup.exe)** · [Standalone executable (x64)](https://github.com/sillubox-png/folder-launcher/releases/latest/download/FolderLauncher.exe)
 
-**[Watch the 30-second demo](assets/FolderLauncher_demo.mp4)**. Scroll through System32, see the right-click menu, and open a project file directly from the taskbar.
+**[Watch the 30-second demo](https://sillubox-png.github.io/folder-launcher/demo.html)** · [Download MP4](https://raw.githubusercontent.com/sillubox-png/folder-launcher/main/assets/FolderLauncher_demo.mp4)
 
-[![A folder menu showing a subfolder, a shortcut, and file icons](assets/menu-preview.png)](assets/FolderLauncher_demo.mp4)
+Scroll through System32, see the right-click menu, and open a project file directly from the taskbar.
+
+[![A folder menu showing a subfolder, a shortcut, and file icons](assets/menu-preview.png)](https://sillubox-png.github.io/folder-launcher/demo.html)
 
 - **One button per folder.** Each pin has a folder icon labeled with up to six characters of the folder name.
 - **Fast access.** In a warm benchmark on one Windows 11 PC, Folder Launcher displayed the same local folders in 70–83 ms versus 266–276 ms for a new File Explorer window.

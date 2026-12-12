@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A 30-second look at Folder Launcher for Windows 11.">
+  <title>Folder Launcher demo</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      font: 1rem/1.5 system-ui, sans-serif;
+    }
+
+    body {
+      margin: 0;
+      padding: clamp(1rem, 4vw, 2rem);
+    }
+
+    main {
+      max-width: 46rem;
+      margin: 0 auto;
+    }
+
+    h1 {
+      font-size: clamp(1.5rem, 5vw, 2rem);
+      margin: 0 0 .5rem;
+    }
+
+    p { margin: 0 0 1rem; }
+
+    video {
+      display: block;
+      width: 100%;
+      max-height: 72vh;
+      background: #101413;
+      border-radius: .5rem;
+    }
+
+    nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: .5rem 1.25rem;
+      margin-top: 1rem;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Folder Launcher demo</h1>
+    <p>Scroll through System32, open an item's right-click menu, and launch a file from Projects.</p>
+    <video controls playsinline preload="metadata" width="1160" height="1080"
+      aria-label="30-second silent recording of Folder Launcher on Windows 11">
+      <source src="assets/FolderLauncher_demo.mp4" type="video/mp4">
+    </video>
+    <nav aria-label="Demo and project links">
+      <a href="assets/FolderLauncher_demo.mp4" download>Download the MP4</a>
+      <a href="https://github.com/sillubox-png/folder-launcher">View the GitHub project</a>
+    </nav>
+  </main>
+</body>
+</html>
