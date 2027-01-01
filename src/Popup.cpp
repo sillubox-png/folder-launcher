@@ -260,6 +260,7 @@ struct Level {
     HWND window = nullptr;
     HWND list = nullptr;
     HFONT font = nullptr;
+    HFONT boldFont = nullptr;
     UINT dpi = USER_DEFAULT_SCREEN_DPI;
     int wheelRemainder = 0;
     int hoveredRow = LB_ERR;
@@ -278,6 +279,7 @@ struct Level {
     {
         if (window) DestroyWindow(window);
         if (font) DeleteObject(font);
+        if (boldFont) DeleteObject(boldFont);
     }
 
     int Scale(int value) const { return MulDiv(value, dpi, USER_DEFAULT_SCREEN_DPI); }
@@ -486,6 +488,8 @@ bool Popup::AddLevel(const std::wstring& path, RECT anchor)
     NONCLIENTMETRICSW metrics{sizeof(metrics)};
     if (SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, level.dpi)) {
         level.font = CreateFontIndirectW(&metrics.lfMenuFont);
+        metrics.lfMenuFont.lfWeight = FW_BOLD;
+        level.boldFont = CreateFontIndirectW(&metrics.lfMenuFont);
     }
 
     level.list = CreateWindowExW(0, L"LISTBOX", nullptr,
@@ -774,7 +778,8 @@ void Popup::Draw(const Level& level, const DRAWITEMSTRUCT& item) const
     const int foreground = highlighted ? COLOR_HIGHLIGHTTEXT : disabled ? COLOR_GRAYTEXT : COLOR_MENUTEXT;
 
     FillRect(item.hDC, &item.rcItem, GetSysColorBrush(background));
-    const HGDIOBJ oldFont = level.font ? SelectObject(item.hDC, level.font) : nullptr;
+    const HFONT font = row.kind == Kind::OpenFolder && level.boldFont ? level.boldFont : level.font;
+    const HGDIOBJ oldFont = font ? SelectObject(item.hDC, font) : nullptr;
     SetBkMode(item.hDC, TRANSPARENT);
     SetTextColor(item.hDC, GetSysColor(foreground));
     RECT text = item.rcItem;
