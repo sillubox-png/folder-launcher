@@ -26,6 +26,7 @@ RowIcon ReadShellIcon(const std::wstring& name, UINT flags, bool large)
     }
     return Own(info.hIcon);
 }
+
 }
 
 RowIcon StockRowIcon(bool folder, bool large)
@@ -42,6 +43,8 @@ struct MenuIconLoader::State {
     struct Job {
         HWND receiver;
         std::vector<IconRequest> items;
+        std::vector<const IconRequest*> localItems;
+        std::atomic_size_t next = 0;
         std::atomic_bool canceled = false;
 
         Job(HWND owner, std::vector<IconRequest> requests) : receiver(owner), items(std::move(requests)) {}
@@ -51,6 +54,7 @@ struct MenuIconLoader::State {
     std::condition_variable changed;
     std::shared_ptr<Job> pending;
     std::shared_ptr<Job> active;
+    std::shared_ptr<Job> forSecondWorker;
     bool stopped = false;
 
     void Run()
@@ -84,23 +88,57 @@ struct MenuIconLoader::State {
             }
             for (const auto& item : job->items) {
                 if (job->canceled) break;
-                RowIcon icon;
                 const int drive = PathGetDriveNumberW(item.path.c_str());
+                bool local = false;
                 if (drive >= 0) {
                     if (!driveTypes[drive]) {
                         const wchar_t root[]{static_cast<wchar_t>(L'A' + drive), L':', L'\\', L'\0'};
                         driveTypes[drive] = GetDriveTypeW(root);
                     }
                     // Use file-type icons for UNC paths and mapped network shares.
-                    if (driveTypes[drive] == DRIVE_FIXED || driveTypes[drive] == DRIVE_REMOVABLE ||
-                        driveTypes[drive] == DRIVE_CDROM || driveTypes[drive] == DRIVE_RAMDISK) {
-                        icon = ReadShellIcon(item.path, 0, item.large);
-                    }
+                    local = driveTypes[drive] == DRIVE_FIXED || driveTypes[drive] == DRIVE_REMOVABLE ||
+                        driveTypes[drive] == DRIVE_CDROM || driveTypes[drive] == DRIVE_RAMDISK;
                 }
-                Publish(*job, item, std::move(icon), true);
+                if (local) job->localItems.push_back(&item);
+                else Publish(*job, item, {}, true);
             }
+            if (job->localItems.size() > 1) {
+                std::lock_guard lock(mutex);
+                if (!job->canceled) {
+                    forSecondWorker = job;
+                    changed.notify_all();
+                }
+            }
+            Extract(*job);
         }
         CoUninitialize();
+    }
+
+    void RunSecondWorker()
+    {
+        const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        if (FAILED(initialized)) return;
+        for (;;) {
+            std::shared_ptr<Job> job;
+            {
+                std::unique_lock lock(mutex);
+                changed.wait(lock, [this] { return stopped || forSecondWorker; });
+                if (stopped) break;
+                job = std::exchange(forSecondWorker, nullptr);
+            }
+            Extract(*job);
+        }
+        CoUninitialize();
+    }
+
+    void Extract(Job& job)
+    {
+        while (!job.canceled) {
+            const size_t index = job.next.fetch_add(1, std::memory_order_relaxed);
+            if (index >= job.localItems.size()) break;
+            const auto& item = *job.localItems[index];
+            Publish(job, item, ReadShellIcon(item.path, 0, item.large), true);
+        }
     }
 
     void Publish(const Job& job, const IconRequest& item, RowIcon icon, bool complete)
@@ -128,14 +166,20 @@ void MenuIconLoader::Request(HWND receiver, std::vector<IconRequest> items)
         } catch (const std::system_error&) {
             return;
         }
+        try {
+            std::thread([state] { state->RunSecondWorker(); }).detach();
+        } catch (const std::system_error&) {
+            // The first worker can complete all lookups on its own.
+        }
         state_ = std::move(state);
     }
     {
         std::lock_guard lock(state_->mutex);
         if (state_->active) state_->active->canceled = true;
+        state_->forSecondWorker.reset();
         state_->pending = items.empty() ? nullptr : std::make_shared<State::Job>(receiver, std::move(items));
     }
-    state_->changed.notify_one();
+    state_->changed.notify_all();
 }
 
 void MenuIconLoader::Stop()
@@ -145,9 +189,10 @@ void MenuIconLoader::Stop()
         std::lock_guard lock(state_->mutex);
         state_->stopped = true;
         state_->pending.reset();
+        state_->forSecondWorker.reset();
         if (state_->active) state_->active->canceled = true;
     }
-    state_->changed.notify_one();
+    state_->changed.notify_all();
     state_.reset();
 }
 }
